@@ -1,18 +1,28 @@
-"""Send live preview frames to a virtual webcam so apps such as WhatsApp,
+"""Send live preview frames to virtual webcams so apps such as WhatsApp,
 Discord, Zoom or OBS can pick the swapped feed as a normal camera.
 
-Backends, tried in order:
-1. "Deep-Live-Cam Camera" (Windows): the bundled softcam DLL in virtualcam/,
-   registered once with install-virtual-camera.bat. No other software needed.
-2. pyvirtualcam: OBS Virtual Camera or Unity Capture on Windows,
-   v4l2loopback on Linux, the OBS camera extension on macOS.
+Backends (see install-virtual-camera.bat):
+1. Windows 11 camera ("Deep-Live-Cam Camera", Media Foundation): a
+   VCamSample-based media source in virtualcam/mfcam that reads frames from a
+   shared file. Seen by every app, including WhatsApp Desktop and the Windows
+   Camera app.
+2. DirectShow camera ("Deep-Live-Cam Camera", softcam in virtualcam/x64):
+   for older apps and Windows 10.
+3. pyvirtualcam (OBS Virtual Camera, Unity Capture, v4l2loopback, macOS OBS
+   extension), only when neither of the above is installed.
+
+On Windows both 1 and 2 are fed at once when installed, so whichever camera an
+app lists, it shows the live feed.
 """
 import ctypes
+import mmap
 import os
 import platform
+import struct
 import sys
 import threading
-from typing import Callable, Optional
+import time
+from typing import Callable, List, Optional
 
 import cv2
 import numpy as np
@@ -25,28 +35,123 @@ except ImportError:
     HAS_PYVIRTUALCAM = False
 
 IS_WINDOWS = platform.system() == "Windows"
-SOFTCAM_NAME = "Deep-Live-Cam Camera"
-# Must match $ClassIdDefine in tools/build_softcam.ps1.
-SOFTCAM_CLASS_ID = "{a446a06c-3982-4e79-a6a7-c86c5a4df556}"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CAMERA_NAME = "Deep-Live-Cam Camera"
+
+# DirectShow camera (softcam). Must match tools/build_softcam.ps1.
+SOFTCAM_NAME = CAMERA_NAME
+SOFTCAM_CLASS_ID = "{a446a06c-3982-4e79-a6a7-c86c5a4df556}"
 SOFTCAM_DLL = os.path.join(
     REPO_ROOT, "virtualcam", "x64" if sys.maxsize > 2**32 else "Win32", "softcam.dll"
 )
 
+# Windows 11 camera. Must match virtualcam/mfcam/source (dllmain.cpp,
+# FrameGenerator.h, MediaStream.cpp).
+MF_CAMERA_CLASS_ID = "{83c14f95-20b4-4fe9-8929-3b0a7632b294}"
+MF_CAMERA_WIDTH = 1280
+MF_CAMERA_HEIGHT = 720
+MF_FRAME_MAGIC = 0x56434C44  # 'DLCV'
+MF_FRAME_VERSION = 1
+MF_HEADER_SIZE = 64
+MF_HEADER_FORMAT = "<IIIIIIQQ"  # magic, version, width, height, slot, reserved, frame, time ms
+MF_FRAME_FILE = os.path.join(
+    os.environ.get("ProgramData", r"C:\ProgramData"), "DeepLiveCam", "camera-frame.bin"
+)
 
-def softcam_registered() -> bool:
-    """True when the bundled camera is registered with Windows (apps can see it)."""
+
+def _com_class_registered(class_id: str) -> bool:
     if not IS_WINDOWS:
         return False
     import winreg
 
     try:
-        with winreg.OpenKey(
-            winreg.HKEY_CLASSES_ROOT, rf"CLSID\{SOFTCAM_CLASS_ID}\InprocServer32"
-        ):
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"CLSID\{class_id}\InprocServer32"):
             return True
     except OSError:
         return False
+
+
+def softcam_registered() -> bool:
+    """True when the DirectShow camera is registered with Windows."""
+    return _com_class_registered(SOFTCAM_CLASS_ID)
+
+
+def mf_camera_registered() -> bool:
+    """True when the Windows 11 camera's media source is registered."""
+    return (
+        IS_WINDOWS
+        and sys.getwindowsversion().build >= 22000
+        and _com_class_registered(MF_CAMERA_CLASS_ID)
+    )
+
+
+def _letterbox(bgr_frame: np.ndarray, canvas: np.ndarray) -> None:
+    """Scale ``bgr_frame`` into the BGRA ``canvas`` keeping its aspect ratio."""
+    canvas_h, canvas_w = canvas.shape[:2]
+    frame_h, frame_w = bgr_frame.shape[:2]
+    scale = min(canvas_w / frame_w, canvas_h / frame_h)
+    out_w, out_h = max(1, round(frame_w * scale)), max(1, round(frame_h * scale))
+    x, y = (canvas_w - out_w) // 2, (canvas_h - out_h) // 2
+    resized = cv2.resize(bgr_frame, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+    canvas[y:y + out_h, x:x + out_w, :3] = resized
+    canvas[y:y + out_h, x:x + out_w, 3] = 255
+
+
+class _MediaFoundationBackend:
+    """Writes frames into the shared file the Windows 11 camera reads.
+
+    Two slots: the next frame goes into the inactive one, then the header
+    publishes it, so the camera never reads a half-written frame."""
+
+    def __init__(self):
+        frame_bytes = MF_CAMERA_WIDTH * MF_CAMERA_HEIGHT * 4
+        size = MF_HEADER_SIZE + 2 * frame_bytes
+        os.makedirs(os.path.dirname(MF_FRAME_FILE), exist_ok=True)
+        # Never truncate an existing file: the camera service may have it
+        # mapped, and shrinking it under the mapping would crash its reads.
+        mode = "r+b" if os.path.exists(MF_FRAME_FILE) else "w+b"
+        self._file = open(MF_FRAME_FILE, mode)
+        if os.path.getsize(MF_FRAME_FILE) < size:
+            self._file.truncate(size)
+        self._map = mmap.mmap(self._file.fileno(), size)
+        self._slots = [
+            np.ndarray(
+                (MF_CAMERA_HEIGHT, MF_CAMERA_WIDTH, 4), np.uint8, buffer=self._map,
+                offset=MF_HEADER_SIZE + index * frame_bytes,
+            )
+            for index in range(2)
+        ]
+        self._slot_input_size = [None, None]
+        self._active = 0
+        self._frame_number = 0
+        self.device = f"{CAMERA_NAME} (Windows 11)"
+
+    def send(self, bgr_frame: np.ndarray) -> None:
+        slot = 1 - self._active
+        canvas = self._slots[slot]
+        if self._slot_input_size[slot] != bgr_frame.shape[:2]:
+            canvas[:] = 0  # clear old letterbox bars when the input size changes
+            self._slot_input_size[slot] = bgr_frame.shape[:2]
+        _letterbox(bgr_frame, canvas)
+        self._frame_number += 1
+        self._write_header(slot, int(time.time() * 1000))
+        self._active = slot
+
+    def _write_header(self, slot: int, time_ms: int) -> None:
+        struct.pack_into(
+            MF_HEADER_FORMAT, self._map, 0, MF_FRAME_MAGIC, MF_FRAME_VERSION,
+            MF_CAMERA_WIDTH, MF_CAMERA_HEIGHT, slot, 0, self._frame_number, time_ms,
+        )
+
+    def close(self) -> None:
+        if self._map is None:
+            return
+        # Time 0 marks the feed stale, so the camera shows its placeholder at once.
+        self._write_header(self._active, 0)
+        self._slots = []
+        self._map.close()
+        self._map = None
+        self._file.close()
 
 
 class _SoftcamBackend:
@@ -69,10 +174,12 @@ class _SoftcamBackend:
         self._handle = _SoftcamBackend._dll.scCreateCamera(width, height, 0.0)
         if not self._handle:
             raise RuntimeError("another Deep-Live-Cam instance is already using the camera")
-        self.device = SOFTCAM_NAME
+        self.device = f"{SOFTCAM_NAME} (DirectShow)"
 
     def send(self, bgr_frame: np.ndarray) -> None:
-        frame = np.ascontiguousarray(bgr_frame)
+        # softcam needs dimensions that are multiples of 4; crop the 0-3 px edge.
+        height, width = bgr_frame.shape[:2]
+        frame = np.ascontiguousarray(bgr_frame[: height - height % 4, : width - width % 4])
         _SoftcamBackend._dll.scSendFrame(self._handle, frame.ctypes.data)
 
     def close(self) -> None:
@@ -96,42 +203,40 @@ class _PyVirtualCamBackend:
 
 
 class VirtualCameraOutput:
-    """Lazily opens the virtual camera on the first frame and reopens it when the
-    frame size changes. Failures are reported once and disable output until
-    ``reset()`` is called, so a missing driver never breaks the live preview."""
+    """Lazily opens the virtual camera(s) on the first frame and reopens them
+    when the frame size changes. Failures are reported once and disable output
+    until ``reset()`` is called, so a missing driver never breaks the preview."""
 
     def __init__(self, fps: float, on_status: Optional[Callable[[str], None]] = None):
         self._fps = max(1.0, float(fps or 30.0))
         self._on_status = on_status or (lambda message: None)
-        self._backend = None
+        self._backends: List = []
         self._size = None
         self._failed = False
         self._lock = threading.Lock()
 
     @property
     def device(self) -> Optional[str]:
-        return self._backend.device if self._backend is not None else None
+        return ", ".join(b.device for b in self._backends) if self._backends else None
 
     def send(self, bgr_frame: np.ndarray) -> None:
         if self._failed or bgr_frame is None:
             return
-        # softcam needs dimensions that are multiples of 4; crop the 0-3 px edge.
         height, width = bgr_frame.shape[:2]
-        width, height = width - width % 4, height - height % 4
-        if width <= 0 or height <= 0:
+        if width < 4 or height < 4:
             return
-        frame = bgr_frame[:height, :width]
         with self._lock:
-            if self._backend is None or self._size != (width, height):
+            if not self._backends or self._size != (width, height):
                 if not self._open(width, height):
                     return
-            try:
-                self._backend.send(frame)
-            except Exception as error:
-                self._fail(f"Virtual camera stopped: {error}")
+            for backend in list(self._backends):
+                try:
+                    backend.send(bgr_frame)
+                except Exception as error:
+                    self._drop(backend, f"{backend.device} stopped: {error}")
 
     def reset(self) -> None:
-        """Close the camera and allow a fresh attempt on the next frame."""
+        """Close the cameras and allow a fresh attempt on the next frame."""
         with self._lock:
             self._close()
             self._failed = False
@@ -143,17 +248,22 @@ class VirtualCameraOutput:
     def _open(self, width: int, height: int) -> bool:
         self._close()
         errors = []
+        if mf_camera_registered():
+            try:
+                self._backends.append(_MediaFoundationBackend())
+            except Exception as error:
+                errors.append(f"Windows 11 camera: {error}")
         if IS_WINDOWS and os.path.isfile(SOFTCAM_DLL) and softcam_registered():
             try:
-                self._backend = _SoftcamBackend(width, height)
+                self._backends.append(_SoftcamBackend(width - width % 4, height - height % 4))
             except Exception as error:
-                errors.append(f"{SOFTCAM_NAME}: {error}")
-        if self._backend is None and HAS_PYVIRTUALCAM:
+                errors.append(f"DirectShow camera: {error}")
+        if not self._backends and HAS_PYVIRTUALCAM:
             try:
-                self._backend = _PyVirtualCamBackend(width, height, self._fps)
+                self._backends.append(_PyVirtualCamBackend(width, height, self._fps))
             except Exception as error:
                 errors.append(f"pyvirtualcam: {error}")
-        if self._backend is None:
+        if not self._backends:
             hint = (
                 "Run install-virtual-camera.bat once (or install OBS Studio)."
                 if IS_WINDOWS else
@@ -162,17 +272,30 @@ class VirtualCameraOutput:
             detail = f" ({'; '.join(errors)})" if errors else ""
             self._fail(f"Virtual camera unavailable{detail}. {hint}")
             return False
+        for error in errors:
+            print(f"[DLC.VIRTUAL-CAMERA] {error}")
         self._size = (width, height)
-        self._on_status(f"Virtual camera on: {self._backend.device} ({width}x{height})")
+        self._on_status(f"Virtual camera on: {self.device}")
         return True
 
+    def _drop(self, backend, message: str) -> None:
+        try:
+            backend.close()
+        except Exception:
+            pass  # the device may already be gone; nothing left to release
+        self._backends.remove(backend)
+        print(f"[DLC.VIRTUAL-CAMERA] {message}")
+        self._on_status(message)
+        if not self._backends:
+            self._failed = True
+
     def _close(self) -> None:
-        if self._backend is not None:
+        for backend in self._backends:
             try:
-                self._backend.close()
+                backend.close()
             except Exception:
                 pass  # the device may already be gone; nothing left to release
-        self._backend = None
+        self._backends = []
         self._size = None
 
     def _fail(self, message: str) -> None:

@@ -76,7 +76,7 @@ from modules.utilities import (
 )
 from modules import imread_unicode
 from modules.video_capture import VideoCapturer
-from modules.virtual_camera import VirtualCameraOutput
+from modules.virtual_camera import CAMERA_NAME, VirtualCameraOutput
 
 if platform.system() == "Windows":
     from pygrabber.dshow_graph import FilterGraph
@@ -447,8 +447,16 @@ def get_available_cameras() -> Tuple[List[int], List[str]]:
         try:
             graph = FilterGraph()
             devices = graph.get_input_devices()
-            if devices:
-                return list(range(len(devices))), devices
+            # Our own virtual cameras are outputs ("Deep-Live-Cam Camera" and
+            # "Deep-Live-Cam Camera (Windows Virtual Camera)"): reading one as
+            # the input would loop the feed back into itself. Keep DirectShow
+            # indices intact.
+            cameras = [
+                (index, name) for index, name in enumerate(devices)
+                if not name.startswith(CAMERA_NAME)
+            ]
+            if cameras:
+                return [index for index, _ in cameras], [name for _, name in cameras]
             return [], ["No cameras found"]
         except Exception as exc:
             print(f"Error detecting cameras: {exc}")

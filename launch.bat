@@ -23,7 +23,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-reg query "HKCR\CLSID\{a446a06c-3982-4e79-a6a7-c86c5a4df556}\InprocServer32" >nul 2>nul
+reg query "HKCR\CLSID\{83c14f95-20b4-4fe9-8929-3b0a7632b294}\InprocServer32" >nul 2>nul || reg query "HKCR\CLSID\{a446a06c-3982-4e79-a6a7-c86c5a4df556}\InprocServer32" >nul 2>nul
 if errorlevel 1 (
     echo [launch] "Deep-Live-Cam Camera" is not installed yet. To use it in WhatsApp,
     echo [launch] Discord, Zoom or OBS, run install-virtual-camera.bat once.

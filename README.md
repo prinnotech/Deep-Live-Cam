@@ -132,11 +132,18 @@ Perfect if you want the fastest setup with **zero manual installation**, pre-con
 
 Live mode can send the swapped video to a webcam called **Deep-Live-Cam Camera**, so any video-call or streaming app can use it directly. No OBS needed.
 
-1. Windows: run `install-virtual-camera.bat` once (it asks for admin rights). Run it again if you move this folder; `uninstall-virtual-camera.bat` removes it.
+1. Windows: run `install-virtual-camera.bat` once (it asks for admin rights). Run it again if you move this folder or update the app; `uninstall-virtual-camera.bat` removes it.
 2. Start the app with `launch.bat` (or `python run.py --virtual-camera`), pick a face and press **Live**. The **Virtual camera** switch in the Camera panel turns the output on or off.
-3. In the other app, choose **Deep-Live-Cam Camera** as the camera. Restart that app if it was already open.
+3. In the other app, choose **Deep-Live-Cam Camera** as the camera. Restart that app if it was already open. While Live is off, the camera shows a "Start Live" screen.
 
-The camera is built from [softcam](https://github.com/tshino/softcam) (MIT, see `virtualcam/LICENSE-softcam.txt`); rebuild it with `tools/build_softcam.ps1`. It is a DirectShow camera, which most Windows apps support. If an app can't see it, install OBS Studio: the app then falls back to OBS Virtual Camera automatically. On Linux, load `v4l2loopback`; on macOS, install OBS.
+Two cameras are installed and fed at the same time, so every app finds one:
+
+| Camera | Seen by | Built from |
+|---|---|---|
+| Windows 11 virtual camera (Media Foundation), listed as *Deep-Live-Cam Camera (Windows Virtual Camera)* | All apps, including WhatsApp Desktop and the Windows Camera app. Windows 11 only. | [VCamSample](https://github.com/smourier/VCamSample) (MIT, `virtualcam/mfcam/LICENSE-VCamSample.txt`), rebuild with `tools/build_mfcam.ps1` |
+| DirectShow camera | Older apps (Zoom, Discord, OBS, browsers) and Windows 10 | [softcam](https://github.com/tshino/softcam) (MIT, `virtualcam/LICENSE-softcam.txt`), rebuild with `tools/build_softcam.ps1` |
+
+The Windows 11 camera is installed to `C:\ProgramData\DeepLiveCam` because the Windows camera service cannot read files under a user profile; the app writes its frames to the same folder. If neither camera is installed, the app falls back to OBS Virtual Camera. On Linux, load `v4l2loopback`; on macOS, install OBS.
 
 **RTX 50-series GPUs:** keep `nvidia-cudnn-cu12==9.10.2.21` from `requirements.txt`. Newer cuDNN builds make onnxruntime silently fall back to the CPU (about 1 fps).
 
