@@ -12,7 +12,11 @@ tqdm>=4.66.3
 certifi>=2024.7.4
 onnxruntime==1.28.0; sys_platform == 'darwin' and platform_machine == 'arm64'
 onnxruntime==1.23.0; sys_platform == 'darwin' and platform_machine != 'arm64'
-onnxruntime-gpu==1.26.0; sys_platform != 'darwin'
+onnxruntime-gpu[cuda,cudnn]==1.26.0; sys_platform != 'darwin'
+# Newer cuDNN 9.2x builds fail in ORT's cuDNN frontend on RTX 50-series (Blackwell)
+# and ORT silently falls back to CPU (~1 fps). 9.10 runs on CUDA.
+nvidia-cudnn-cu12==9.10.2.21; sys_platform != 'darwin'
+pyvirtualcam==0.15.0
 opennsfw2==0.18.0
 keras>=3.0.0
 protobuf>=6.33.5,<8

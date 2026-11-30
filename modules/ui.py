@@ -76,6 +76,7 @@ from modules.utilities import (
 )
 from modules import imread_unicode
 from modules.video_capture import VideoCapturer
+from modules.virtual_camera import VirtualCameraOutput
 
 if platform.system() == "Windows":
     from pygrabber.dshow_graph import FilterGraph
@@ -332,6 +333,7 @@ def save_switch_states():
         "fp_ui": modules.globals.fp_ui,
         "show_fps": modules.globals.show_fps,
         "live_async_swap": modules.globals.live_async_swap,
+        "virtual_camera": modules.globals.virtual_camera,
         "mouth_mask": modules.globals.mouth_mask,
         "show_mouth_mask_box": modules.globals.show_mouth_mask_box,
         "mouth_mask_size": modules.globals.mouth_mask_size,
@@ -362,6 +364,10 @@ def load_switch_states():
         modules.globals.fp_ui = state.get("fp_ui", {"face_enhancer": False})
         modules.globals.show_fps = state.get("show_fps", False)
         modules.globals.live_async_swap = state.get("live_async_swap", False)
+        # --virtual-camera on the command line wins over a saved "off".
+        modules.globals.virtual_camera = (
+            modules.globals.virtual_camera or state.get("virtual_camera", False)
+        )
         # Mouth mask always starts disabled (slider at 0) on launch,
         # regardless of the persisted value — enable it explicitly each session.
         modules.globals.mouth_mask_size = 0.0
@@ -828,6 +834,22 @@ class MainWindow(QMainWindow):
         )
         grid.addWidget(self.sw_async_swap, 3, 0, 1, 3)
 
+        # Row 4: virtual camera output
+        self.sw_virtual_camera = _Switch(
+            _("Virtual camera"), modules.globals.virtual_camera,
+            _("Send the live preview to a virtual webcam so WhatsApp, Discord, "
+              "Zoom or OBS can use it as a camera. On Windows this uses the OBS "
+              "Virtual Camera driver: install OBS Studio and keep its own virtual "
+              "camera stopped. Can be switched on while Live is running."),
+        )
+        self.sw_virtual_camera.toggled.connect(
+            lambda v: (
+                setattr(modules.globals, "virtual_camera", v),
+                save_switch_states(),
+            )
+        )
+        grid.addWidget(self.sw_virtual_camera, 4, 0, 1, 3)
+
         grid.setColumnStretch(1, 1)
         return card
 
@@ -1214,6 +1236,8 @@ class _ProcessingWorker(QThread):
         cached_target_face = None
         cached_many_faces = None
         det_interval = max(1, round(self._fps * 0.08))
+        virtual_camera = VirtualCameraOutput(self._fps, on_status=update_status)
+        virtual_camera_on = False
 
         while not self._stop.is_set():
             try:
@@ -1364,6 +1388,19 @@ class _ProcessingWorker(QThread):
                 frame_count = 0
                 prev_time = current_time
 
+            # Sent before the FPS overlay so viewers never see the counter.
+            # Switching the toggle off releases the device; on again retries
+            # even after an earlier failure (e.g. OBS installed meanwhile).
+            if modules.globals.virtual_camera:
+                if not virtual_camera_on:
+                    virtual_camera.reset()
+                    virtual_camera_on = True
+                virtual_camera.send(temp_frame)
+            elif virtual_camera_on:
+                virtual_camera.close()
+                virtual_camera_on = False
+                update_status("Virtual camera off")
+
             if modules.globals.show_fps:
                 cv2.putText(
                     temp_frame, f"FPS: {fps:.1f}", (10, 30),
@@ -1384,6 +1421,7 @@ class _ProcessingWorker(QThread):
 
         if async_swapper is not None:
             async_swapper.close()
+        virtual_camera.close()
 
 
 class WebcamPreviewWindow(QWidget):
