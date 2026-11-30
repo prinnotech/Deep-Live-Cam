@@ -128,6 +128,21 @@ Perfect if you want the fastest setup with **zero manual installation**, pre-con
   <video src="https://github.com/user-attachments/assets/2e9b9b82-fa04-4b70-9f56-b1f68e7672d0" width="450" controls></video>
 </p>
 
+## Quick start on Windows (any PC)
+
+1. Download or clone this repository.
+2. Double-click **`setup.bat`** (or just `launch.bat`, which runs setup the first time). It:
+   - installs Python 3.12 if needed (via winget),
+   - picks the right AI runtime for your graphics card: **NVIDIA** (CUDA), **AMD/Intel** (DirectML) or **CPU only**,
+   - installs everything else, including a prebuilt insightface (no Visual Studio needed) and ffmpeg,
+   - downloads the face models (~600 MB),
+   - installs the virtual camera (one administrator prompt) and puts a **Deep-Live-Cam** shortcut on the desktop.
+3. Start the app from the shortcut or `launch.bat`.
+
+Every start, the app checks that the GPU runtime really works and falls back (CUDA → DirectML → CPU) with a message if it doesn't, instead of silently running at ~1 fps. On the first launch it also measures your PC and picks live settings to match (detection size, async swap, face enhancer off). Change them anytime in the app.
+
+Setup is safe to run again, e.g. after changing graphics card. To force a runtime: `setup.bat -Runtime nvidia|directml|cpu`. Other options: `-SkipCamera`, `-SkipShortcut`.
+
 ## Virtual camera (WhatsApp, Discord, Zoom, OBS, streaming)
 
 Live mode can send the swapped video to a webcam called **Deep-Live-Cam Camera**, so any video-call or streaming app can use it directly. No OBS needed.

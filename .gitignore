@@ -30,6 +30,7 @@ install.bat
 /.claude
 *.bat
 !launch.bat
+!setup.bat
 !install-virtual-camera.bat
 !uninstall-virtual-camera.bat
 # Windows 11 camera build output (tools/build_mfcam.ps1); bin/ is committed

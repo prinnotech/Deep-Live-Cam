@@ -352,8 +352,32 @@ def run() -> None:
     #from modules.face_analyser import get_face_analyser
     #get_face_analyser()
     limit_resources()
+
+    # A GPU provider that fails at run time makes onnxruntime silently fall back
+    # to the CPU (~1 fps). Test it now and fall back explicitly instead.
+    from modules import provider_check
+    requested = list(modules.globals.execution_providers)
+    check = provider_check.verify(requested)
+    modules.globals.execution_providers = check.providers
+    if requested[:1] != check.providers[:1]:
+        # Thread count was tuned for the requested provider (e.g. 2 for CUDA).
+        modules.globals.execution_threads = suggest_execution_threads()
+    chosen = provider_check.short_name(check.providers[0])
+    timing = f" (face detection {check.detector_ms:.0f} ms)" if check.detector_ms is not None else ""
+    print(f"[DLC.CORE] Running on {chosen}{timing}")
+    notices = list(check.notices)
+    for notice in notices:
+        print(f"\033[33m[DLC.CORE] {notice}\033[0m")
+
     if modules.globals.headless:
         start()
     else:
+        from modules.auto_tune import apply_first_run_defaults
+        tuned = apply_first_run_defaults(check.detector_ms, chosen)
+        if tuned:
+            print(f"[DLC.CORE] {tuned}")
+            notices.append(tuned)
         window = ui.init(start, destroy, modules.globals.lang)
+        if notices:
+            ui.update_status(" ".join(notices))
         window.mainloop()

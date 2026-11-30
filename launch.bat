@@ -1,6 +1,8 @@
 @echo off
-rem Starts Deep-Live-Cam from this folder's venv with the best GPU backend
-rem (run.py picks CUDA > DirectML > OpenVINO > CPU) and virtual camera output on.
+rem Starts Deep-Live-Cam with the virtual camera on. On first use it runs
+rem setup.bat (Python, packages for this PC's GPU, ffmpeg, models, camera).
+rem At startup the app checks the GPU backend really works, falls back
+rem (CUDA > DirectML > CPU) if not, and tunes its defaults on first launch.
 rem Extra arguments are passed through, e.g.  launch.bat --execution-provider cpu
 setlocal
 cd /d "%~dp0"
@@ -8,17 +10,21 @@ rem albumentations (pulled in by insightface) otherwise checks PyPI for updates 
 set NO_ALBUMENTATIONS_UPDATE=1
 
 if not exist "venv\Scripts\python.exe" (
-    echo [start] No venv found in %~dp0venv
-    echo [start] Set it up first:
-    echo     python -m venv venv
-    echo     venv\Scripts\python -m pip install -r requirements.txt
-    pause
-    exit /b 1
+    echo [launch] First run: setting up Deep-Live-Cam for this PC...
+    set DLC_SETUP_NO_PAUSE=1
+    call "%~dp0setup.bat"
+    if errorlevel 1 (
+        pause
+        exit /b 1
+    )
 )
+
+rem Pick up tools setup just installed (ffmpeg) without opening a new window.
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"`) do set "PATH=%%p"
 
 where ffmpeg >nul 2>nul
 if errorlevel 1 (
-    echo [start] ffmpeg was not found on PATH. Install it with:  winget install Gyan.FFmpeg
+    echo [launch] ffmpeg was not found. Run setup.bat, or install it with:  winget install Gyan.FFmpeg
     pause
     exit /b 1
 )
@@ -32,7 +38,7 @@ if errorlevel 1 (
 "venv\Scripts\python.exe" run.py --virtual-camera %*
 if errorlevel 1 (
     echo.
-    echo [start] Deep-Live-Cam exited with an error, see the messages above.
+    echo [launch] Deep-Live-Cam exited with an error, see the messages above.
     pause
 )
 endlocal
