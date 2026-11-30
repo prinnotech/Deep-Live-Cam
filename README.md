@@ -128,6 +128,18 @@ Perfect if you want the fastest setup with **zero manual installation**, pre-con
   <video src="https://github.com/user-attachments/assets/2e9b9b82-fa04-4b70-9f56-b1f68e7672d0" width="450" controls></video>
 </p>
 
+## Virtual camera (WhatsApp, Discord, Zoom, OBS, streaming)
+
+Live mode can send the swapped video to a webcam called **Deep-Live-Cam Camera**, so any video-call or streaming app can use it directly. No OBS needed.
+
+1. Windows: run `install-virtual-camera.bat` once (it asks for admin rights). Run it again if you move this folder; `uninstall-virtual-camera.bat` removes it.
+2. Start the app with `launch.bat` (or `python run.py --virtual-camera`), pick a face and press **Live**. The **Virtual camera** switch in the Camera panel turns the output on or off.
+3. In the other app, choose **Deep-Live-Cam Camera** as the camera. Restart that app if it was already open.
+
+The camera is built from [softcam](https://github.com/tshino/softcam) (MIT, see `virtualcam/LICENSE-softcam.txt`); rebuild it with `tools/build_softcam.ps1`. It is a DirectShow camera, which most Windows apps support. If an app can't see it, install OBS Studio: the app then falls back to OBS Virtual Camera automatically. On Linux, load `v4l2loopback`; on macOS, install OBS.
+
+**RTX 50-series GPUs:** keep `nvidia-cudnn-cu12==9.10.2.21` from `requirements.txt`. Newer cuDNN builds make onnxruntime silently fall back to the CPU (about 1 fps).
+
 ## Installation (Manual)
 
 **Please be aware that the installation requires technical skills and is not for beginners. Consider downloading the quickstart version.**

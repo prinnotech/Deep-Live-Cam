@@ -207,6 +207,8 @@ QLabel#linkLabel {
 }
 
 QScrollArea { border: none; background: transparent; }
+QScrollArea#mainScroll > QWidget#qt_scrollarea_viewport,
+QWidget#mainRoot { background: transparent; }
 
 QFrame#card {
     background-color: #262626;
@@ -513,11 +515,25 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(
             f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
         )
-        self.setMinimumSize(ROOT_WIDTH, ROOT_HEIGHT)
-        self.resize(ROOT_WIDTH, ROOT_HEIGHT)
+        # Laptop screens with display scaling often have less than ROOT_HEIGHT
+        # logical pixels available; a fixed 820px minimum then squashes every
+        # row. Fit the screen instead and let the content scroll.
+        screen = QApplication.primaryScreen()
+        available_height = (
+            screen.availableGeometry().height() - 40 if screen is not None else ROOT_HEIGHT
+        )
+        window_height = max(400, min(ROOT_HEIGHT, available_height))
+        self.setMinimumSize(ROOT_WIDTH, min(400, window_height))
+        self.resize(ROOT_WIDTH, window_height)
 
+        scroll = QScrollArea()
+        scroll.setObjectName("mainScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setCentralWidget(scroll)
         root = QWidget()
-        self.setCentralWidget(root)
+        root.setObjectName("mainRoot")
+        scroll.setWidget(root)
         layout = QVBoxLayout(root)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
@@ -832,15 +848,16 @@ class MainWindow(QMainWindow):
                 save_switch_states(),
             )
         )
-        grid.addWidget(self.sw_async_swap, 3, 0, 1, 3)
+        grid.addWidget(self.sw_async_swap, 3, 0)
 
-        # Row 4: virtual camera output
+        # Row 3, right: virtual camera output
         self.sw_virtual_camera = _Switch(
             _("Virtual camera"), modules.globals.virtual_camera,
             _("Send the live preview to a virtual webcam so WhatsApp, Discord, "
-              "Zoom or OBS can use it as a camera. On Windows this uses the OBS "
-              "Virtual Camera driver: install OBS Studio and keep its own virtual "
-              "camera stopped. Can be switched on while Live is running."),
+              "Zoom or OBS can use it as a camera. On Windows, run "
+              "install-virtual-camera.bat once and pick \"Deep-Live-Cam Camera\" "
+              "in the other app (OBS Virtual Camera is used as a fallback). "
+              "Can be switched on while Live is running."),
         )
         self.sw_virtual_camera.toggled.connect(
             lambda v: (
@@ -848,7 +865,7 @@ class MainWindow(QMainWindow):
                 save_switch_states(),
             )
         )
-        grid.addWidget(self.sw_virtual_camera, 4, 0, 1, 3)
+        grid.addWidget(self.sw_virtual_camera, 3, 1, 1, 2)
 
         grid.setColumnStretch(1, 1)
         return card

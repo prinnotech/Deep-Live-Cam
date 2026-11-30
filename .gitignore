@@ -30,3 +30,5 @@ install.bat
 /.claude
 *.bat
 !launch.bat
+!install-virtual-camera.bat
+!uninstall-virtual-camera.bat
