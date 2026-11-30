@@ -152,6 +152,21 @@ def ensure_model(
     return None
 
 
+def ensure_file(name: str, url: str, size: Optional[int]) -> Optional[str]:
+    """Download ``name`` into the models folder from ``url`` if it is missing.
+
+    For models hosted outside the Deep-Live-Cam Hugging Face repo.
+    """
+    target = local_path(name)
+    with _lock_for(target):
+        if is_present(name):
+            return target
+        print(f"[DLC.MODELS] {name} not found in models folder, downloading...")
+        if _download(name, url, target, size):
+            return target
+    return None
+
+
 def ensure_any(names: List[str]) -> Optional[str]:
     for name in names:
         if is_present(name):

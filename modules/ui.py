@@ -341,6 +341,7 @@ def save_switch_states():
         "mouth_mask_size": modules.globals.mouth_mask_size,
         "capture_resolution": list(modules.globals.capture_resolution),
         "det_size": modules.globals.det_size,
+        "swap_model": modules.globals.swap_model,
     }
     try:
         with open("switch_states.json", "w") as f:
@@ -387,6 +388,9 @@ def load_switch_states():
                 pass
         if state.get("det_size") in (160, 320, 640):
             modules.globals.det_size = int(state["det_size"])
+        from modules.swap_models import SWAP_MODELS
+        if state.get("swap_model") in SWAP_MODELS:
+            modules.globals.swap_model = state["swap_model"]
     except FileNotFoundError:
         pass
     except (OSError, json.JSONDecodeError):
@@ -694,7 +698,34 @@ class MainWindow(QMainWindow):
         self.cb_enhancer.setToolTip(_("Select a face enhancement model (None = no enhancement)"))
         grid.addWidget(self.cb_enhancer, len(items) // 2, 1)
 
+        # Swap model dropdown
+        from modules.swap_models import SWAP_MODELS
+        grid.addWidget(QLabel(_("Swap model:")), len(items) // 2 + 1, 0)
+        self.cb_swap_model = QComboBox()
+        self._swap_model_keys = list(SWAP_MODELS)
+        for key in self._swap_model_keys:
+            self.cb_swap_model.addItem(SWAP_MODELS[key].label)
+        current = modules.globals.swap_model
+        if current in self._swap_model_keys:
+            self.cb_swap_model.setCurrentIndex(self._swap_model_keys.index(current))
+        self.cb_swap_model.currentIndexChanged.connect(self._on_swap_model_change)
+        self.cb_swap_model.setToolTip(_(
+            "Model that draws the swapped face. Inswapper works at 128 px "
+            "(fastest, soft teeth). HyperSwap and GHOST work at 256 px: "
+            "sharper mouth and teeth, but slower and a 400-850 MB download "
+            "the first time. Can be changed while Live is running. "
+            "HyperSwap and Inswapper are non-commercial; GHOST is Apache-2.0."
+        ))
+        grid.addWidget(self.cb_swap_model, len(items) // 2 + 1, 1)
+
         return card
+
+    def _on_swap_model_change(self, idx: int) -> None:
+        if not 0 <= idx < len(self._swap_model_keys):
+            return
+        from modules.processors.frame.face_swapper import select_swap_model
+        select_swap_model(self._swap_model_keys[idx])
+        save_switch_states()
 
     # ── sliders card ─────────────────────────────────────────────────────
 

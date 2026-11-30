@@ -20,6 +20,7 @@ from modules.utilities import (
 from modules.cluster_analysis import find_closest_centroid
 from modules.gpu_processing import gpu_gaussian_blur, gpu_sharpen, gpu_add_weighted, gpu_resize
 from modules.platform_info import OPENVINO_PROVIDER_CONFIG
+from modules import swap_models
 import os
 from collections import deque
 import time
@@ -232,11 +233,118 @@ def pre_start() -> bool:
     return True
 
 
+def _providers_config() -> List[Any]:
+    providers_config = []
+    for p in modules.globals.execution_providers:
+        if p == "CoreMLExecutionProvider" and IS_APPLE_SILICON:
+            # Enhanced CoreML configuration for M1-M5
+            providers_config.append((
+                "CoreMLExecutionProvider",
+                {
+                    "ModelFormat": "MLProgram",
+                    "MLComputeUnits": "ALL",  # Use Neural Engine + GPU + CPU
+                    "SpecializationStrategy": "FastPrediction",
+                    "AllowLowPrecisionAccumulationOnGPU": 1,
+                    "EnableOnSubgraphs": 1,
+                }
+            ))
+        elif p == "OpenVINOExecutionProvider":
+            providers_config.append(OPENVINO_PROVIDER_CONFIG)
+        else:
+            # CUDA: bare provider — ONNX Runtime defaults are fastest on
+            # modern GPUs (Blackwell/sm_120).
+            providers_config.append(p)
+    return providers_config
+
+
+# Key (swap_models.SWAP_MODELS) of the model in FACE_SWAPPER.
+FACE_SWAPPER_KEY: Optional[str] = None
+_MODEL_SWITCH_LOCK = threading.Lock()
+
+
+def _load_swapper_256(key: str) -> Any:
+    """Download (if needed) and load a 256 px swap model. Raises on failure."""
+    from modules.model_downloader import ensure_file
+
+    model = swap_models.get(key)
+    paths = {}
+    for f in model.files:
+        path = ensure_file(f.name, f.url, f.size)
+        if path is None:
+            raise RuntimeError(f"could not download {f.name}")
+        paths[f.name] = path
+    return swap_models.Swapper256(model, paths, _providers_config())
+
+
+def select_swap_model(key: str) -> None:
+    """Switch the swap model in the background.
+
+    Downloading (hundreds of MB the first time) and loading happen off the
+    caller's thread; the current model keeps swapping until the new one is
+    ready, so Live never freezes. Falls back to the current model on error.
+    """
+    model = swap_models.get(key)
+    modules.globals.swap_model = model.key
+
+    def work() -> None:
+        global FACE_SWAPPER, FACE_SWAPPER_KEY
+        with _MODEL_SWITCH_LOCK:
+            if modules.globals.swap_model != model.key or FACE_SWAPPER_KEY == model.key:
+                return
+            missing = swap_models.download_size(model, models_dir)
+            if missing:
+                update_status(
+                    f"Downloading {model.label} ({missing / 1e6:.0f} MB, first time only)...", NAME
+                )
+            else:
+                update_status(f"Loading {model.label}...", NAME)
+            try:
+                if model.kind == "inswapper":
+                    with THREAD_LOCK:
+                        FACE_SWAPPER = None
+                    new_swapper = get_face_swapper()
+                    if new_swapper is None:
+                        raise RuntimeError("inswapper did not load")
+                else:
+                    new_swapper = _load_swapper_256(model.key)
+                    with THREAD_LOCK:
+                        FACE_SWAPPER = new_swapper
+                        FACE_SWAPPER_KEY = model.key
+            except Exception as e:
+                update_status(f"Could not load {model.label}: {e}", NAME)
+                return
+            update_status(f"Swap model: {model.label}", NAME)
+
+    threading.Thread(target=work, name="DLC.SWAP-MODEL", daemon=True).start()
+
+
 def get_face_swapper() -> Any:
-    global FACE_SWAPPER
+    global FACE_SWAPPER, FACE_SWAPPER_KEY
+
+    wanted = swap_models.get(getattr(modules.globals, "swap_model", swap_models.INSWAPPER))
+    if (FACE_SWAPPER is None and wanted.kind != "inswapper"
+            and swap_models.download_size(wanted, models_dir) > 0
+            and not getattr(modules.globals, "headless", False)):
+        # Not downloaded yet: swap with Inswapper meanwhile instead of
+        # blocking the UI for a several-hundred-MB download.
+        select_swap_model(wanted.key)
+    elif FACE_SWAPPER is None and wanted.kind != "inswapper":
+        # First load (e.g. saved setting or headless run): load it here.
+        try:
+            swapper = _load_swapper_256(wanted.key)
+            with THREAD_LOCK:
+                if FACE_SWAPPER is None:
+                    FACE_SWAPPER = swapper
+                    FACE_SWAPPER_KEY = wanted.key
+            update_status(f"Swap model: {wanted.label}", NAME)
+            return FACE_SWAPPER
+        except Exception as e:
+            update_status(f"Could not load {wanted.label}, using Inswapper: {e}", NAME)
+            modules.globals.swap_model = swap_models.INSWAPPER
 
     with THREAD_LOCK:
         if FACE_SWAPPER is None:
+            FACE_SWAPPER_KEY = swap_models.INSWAPPER
             # Prefer FP16 on GPUs with Tensor Cores (Turing+) — half the
             # memory bandwidth, faster inference.  Fall back to FP32 for
             # older GPUs (e.g. GTX 16xx) where FP16 can produce NaN.
@@ -263,28 +371,7 @@ def get_face_swapper() -> Any:
 
             update_status(f"Loading face swapper model from: {model_path}", NAME)
             try:
-                providers_config = []
-                for p in modules.globals.execution_providers:
-                    if p == "CoreMLExecutionProvider" and IS_APPLE_SILICON:
-                        # Enhanced CoreML configuration for M1-M5
-                        providers_config.append((
-                            "CoreMLExecutionProvider",
-                            {
-                                "ModelFormat": "MLProgram",
-                                "MLComputeUnits": "ALL",  # Use Neural Engine + GPU + CPU
-                                "SpecializationStrategy": "FastPrediction",
-                                "AllowLowPrecisionAccumulationOnGPU": 1,
-                                "EnableOnSubgraphs": 1,
-                            }
-                        ))
-                    elif p == "CUDAExecutionProvider":
-                        # Use bare provider — ONNX Runtime defaults are
-                        # fastest on modern GPUs (Blackwell/sm_120).
-                        providers_config.append(p)
-                    elif p == "OpenVINOExecutionProvider":
-                        providers_config.append(OPENVINO_PROVIDER_CONFIG)
-                    else:
-                        providers_config.append(p)
+                providers_config = _providers_config()
                 FACE_SWAPPER = insightface.model_zoo.get_model(
                     model_path,
                     providers=providers_config,
@@ -512,6 +599,12 @@ def _fast_paste_back(target_img: Frame, bgr_fake: np.ndarray, aimg: np.ndarray, 
     return target_img
 
 
+def _dml_lock_or_none() -> Any:
+    if any("DmlExecutionProvider" in p for p in modules.globals.execution_providers):
+        return modules.globals.dml_lock
+    return None
+
+
 def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
     """Optimized face swapping with better memory management and performance."""
     face_swapper = get_face_swapper()
@@ -534,7 +627,11 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
             frame = np.ascontiguousarray(frame)
 
         # Use paste_back=False and our optimized paste-back
-        if any("DmlExecutionProvider" in p for p in modules.globals.execution_providers):
+        if isinstance(face_swapper, swap_models.Swapper256):
+            bgr_fake, M = face_swapper.get(
+                frame, target_face, source_face, lock=_dml_lock_or_none()
+            )
+        elif any("DmlExecutionProvider" in p for p in modules.globals.execution_providers):
             with modules.globals.dml_lock:
                 bgr_fake, M = face_swapper.get(
                     frame, target_face, source_face, paste_back=False
@@ -693,7 +790,10 @@ class AsyncLiveSwapper:
 
         try:
             kps = np.asarray(target_face.kps, dtype=np.float32)
-            aimg, M = face_align.norm_crop2(frame, kps, face_swapper.input_size[0])
+            if isinstance(face_swapper, swap_models.Swapper256):
+                aimg, M = face_swapper.align(frame, kps)
+            else:
+                aimg, M = face_align.norm_crop2(frame, kps, face_swapper.input_size[0])
         except Exception as e:
             print(f"Error during face swap: {e}")
             return frame
@@ -785,6 +885,8 @@ def _swap_aligned_face(face_swapper: Any, source_face: Face, aimg: np.ndarray) -
     Mirrors insightface 0.7.3's aligned-face path (blob, emap projection,
     session.run); keep this in step if the pinned insightface version changes.
     """
+    if isinstance(face_swapper, swap_models.Swapper256):
+        return face_swapper.swap_aligned(source_face, aimg, _dml_lock_or_none())
     blob = cv2.dnn.blobFromImage(
         aimg,
         1.0 / face_swapper.input_std,

@@ -162,6 +162,18 @@ The Windows 11 camera is installed to `C:\ProgramData\DeepLiveCam` because the W
 
 **RTX 50-series GPUs:** keep `nvidia-cudnn-cu12==9.10.2.21` from `requirements.txt`. Newer cuDNN builds make onnxruntime silently fall back to the CPU (about 1 fps).
 
+## Swap models
+
+The **Swap model** menu in the options panel picks the model that draws the new face. It can be changed while Live is running. A model is downloaded the first time you pick it; until it is ready, the current one keeps working.
+
+| Model | Face resolution | Download | License (per FaceFusion's model list) |
+|---|---|---|---|
+| Inswapper (default) | 128 px: fastest, soft teeth and detail | 278 MB | Non-commercial (InsightFace) |
+| HyperSwap 1a / 1b / 1c | 256 px: sharper mouth, teeth and skin | 403 MB each | ResearchRAIL (FaceFusion) |
+| GHOST 1 / 2 / 3 | 256 px | 515 / 739 / 856 MB, plus a 22 MB converter | Apache-2.0 (ai-forever) |
+
+The 256 px models are slower than Inswapper. The HyperSwap and GHOST files are downloaded from [FaceFusion's Hugging Face models](https://huggingface.co/facefusion), and their pre- and post-processing follows FaceFusion's face swapper (MIT). Check each model's license before any commercial use. For the most natural teeth, combine any model with the **Mouth Mask** slider, which keeps your real mouth.
+
 ## Installation (Manual)
 
 **Please be aware that the installation requires technical skills and is not for beginners. Consider downloading the quickstart version.**
